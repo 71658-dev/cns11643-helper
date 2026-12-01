@@ -4,8 +4,9 @@
 
 Windows 桌面程式，查詢全部在本機離線完成，不需要網路。
 
-<img width="802" height="912" alt="image" src="https://github.com/user-attachments/assets/23930f5a-3202-444f-9bc9-af271b7fe601" />
-<img width="802" height="912" alt="image" src="https://github.com/user-attachments/assets/69c16b38-75a8-4944-8607-cf5adc4b553a" />
+<img width="802" height="912" alt="全字庫小幫手畫面截圖 1" src="https://github.com/user-attachments/assets/b36f5703-f499-4978-a13e-fabf836c7bdd" />
+<img width="802" height="912" alt="全字庫小幫手畫面截圖 2" src="https://github.com/user-attachments/assets/3f161a0a-b5c6-4937-9f77-4655bac0d640" />
+<img width="802" height="912" alt="全字庫小幫手畫面截圖 3" src="https://github.com/user-attachments/assets/c21d78c4-33a7-40c4-a5bb-56e278f50972" />
 
 
 ## 功能
