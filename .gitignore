@@ -21,3 +21,7 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# 打包紀錄與 Claude 輸出
+build.log
+Claude outputs/

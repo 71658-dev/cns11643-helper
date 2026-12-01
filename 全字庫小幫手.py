@@ -246,6 +246,13 @@ PINYIN_SYSTEMS = [("全部拼音方式", None), ("漢語拼音", 1), ("注音二
 # 倉頡字根 → 英文字母
 CJ_ROOTS = {ch: chr(ord("A") + i) for i, ch in enumerate("日月金木水火土竹戈十大中一弓人心手口尸廿山女田難卜")}
 CJ_ROOTS["重"] = "Z"
+CJ_LETTERS = {v: k for k, v in CJ_ROOTS.items()}     # 英文字母 → 倉頡字根（反查顯示用）
+# 反查：拼音方式（cns_pinyin.tsv 調號欄 6–10）
+REV_PINYIN = [("漢語", 6), ("注音二式", 7), ("耶魯", 8), ("威妥瑪", 9), ("通用", 10)]
+STROKE_GLYPHS = {"1": "㇐", "2": "㇑", "3": "㇒", "4": "㇔", "5": "㇕"}
+REV_MAX_CHARS = 40          # 反查一次最多列幾個字
+C_BLUE, C_BLUE_SOFT = "#1D4ED8", "#EFF6FF"
+C_AMBER, C_AMBER_SOFT, C_AMBER_BORDER, C_AMBER_TEXT = "#B45309", "#FFFBEB", "#FCD34D", "#92400E"
 # 筆順：按鈕（名稱, 插入的筆形）；輸入框裡的筆形與數字都可以
 STROKE_KEYS = [("橫", "㇐"), ("豎", "㇑"), ("撇", "㇒"), ("點", "㇔"), ("折", "㇕"), ("＊", "＊"), ("？", "？")]
 STROKE_DIGITS = {"㇐": "1", "一": "1", "橫": "1", "㇑": "2", "丨": "2", "豎": "2", "㇒": "3", "㇓": "3", "丿": "3",
@@ -282,7 +289,7 @@ C_SOFT = "#F8FAFC"        # slate-50
 C_RED = "#EF4444"
 C_RED_HOVER = "#DC2626"
 C_RED_TEXT = "#B91C1C"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_AUTHOR = "71658-dev"
 PROJECT_URL = "https://github.com/71658-dev/cns11643-helper"
 FONT_UI = "Microsoft JhengHei UI"
@@ -596,7 +603,12 @@ class OfflineCNSLibrary:
         """直接以小字級繪製縮圖（比 512 繪製再縮小快很多）；缺字回傳 None"""
         if not self.has(code):
             return None
-        cp = self.code2cp[code]
+        return self.thumb_cp(self.code2cp[code], size)
+
+    def thumb_cp(self, cp: int, size: int):
+        """依 Unicode 碼位繪製縮圖（部件字形多在私用區，一般字型畫不出來）；缺字回傳 None"""
+        if not self.ready(0):
+            return None
         name = self._font_name(cp)
         try:
             key = (name, size)
@@ -826,6 +838,7 @@ class CNSRareCharApp:
         # 建立 UI 介面
         self.setup_styles()
         self.build_ui()
+        self._paint_app_tabs()
         self.set_status("就緒")
 
         # 輸入框內容變更時，同步清除錯誤提示並更新複製按鈕狀態
@@ -964,6 +977,17 @@ class CNSRareCharApp:
         )
         style.map("History.Treeview.Heading", background=[("active", C_CARD)])
         style.configure(
+            "Rev.Treeview", background=C_CARD, fieldbackground=C_CARD, foreground=C_FG,
+            font=(FONT_UI, 10), rowheight=self.px(36), borderwidth=0, relief="flat",
+        )
+        style.layout("Rev.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        style.map("Rev.Treeview", background=[("selected", C_HOVER)], foreground=[("selected", C_FG)])
+        style.configure("Rev.Treeview.Heading", background=C_SOFT, foreground=C_SUBTLE,
+                        font=(FONT_UI, 9, "bold"), relief="flat", borderwidth=0,
+                        bordercolor=C_BORDER, lightcolor=C_SOFT, darkcolor=C_BORDER,
+                        padding=(self.px(8), self.px(6)))
+        style.map("Rev.Treeview.Heading", background=[("active", C_SOFT)])
+        style.configure(
             "Slim.Vertical.TScrollbar", background=C_BORDER, troughcolor=C_CARD,
             bordercolor=C_CARD, lightcolor=C_BORDER, darkcolor=C_BORDER,
             arrowcolor=C_MUTED, gripcount=0,
@@ -1010,6 +1034,17 @@ class CNSRareCharApp:
         ).pack(side=tk.RIGHT)
         self.version_lbl = self._label(header, "", size=9, weight="bold", fg=C_MUTED)
         self.version_lbl.pack(side=tk.RIGHT, padx=(0, self.px(12)))
+        # 找字／反查：反查是「貼上字 → 查資料」，方向與查詢方式相反，所以放在最上層切換
+        self.app_mode = "find"
+        switch = tk.Frame(header, bg=C_HOVER, padx=self.px(4), pady=self.px(4))
+        switch.pack(side=tk.RIGHT, padx=(0, self.px(16)))
+        self.app_tabs = {}
+        for v, text in (("find", "找字"), ("rev", "反查")):
+            tab = tk.Label(switch, text=text, font=(FONT_UI, 10, "bold"), cursor="hand2",
+                           padx=self.px(14), pady=self.px(4))
+            tab.pack(side=tk.LEFT, padx=(0 if not self.app_tabs else self.px(2), 0))
+            tab.bind("<Button-1>", lambda e, m=v: self.set_app_mode(m))
+            self.app_tabs[v] = tab
         self._hline(card)
 
         # 頁尾狀態列（先 pack 在底部，確保視窗縮小時不被擠掉）
@@ -1058,6 +1093,10 @@ class CNSRareCharApp:
         # ------------------------------------------------------------------
         sec_input = tk.Frame(main, bg=C_CARD)
         sec_input.pack(fill=tk.X)
+        # 「找字」的查詢區；切到「反查」時整塊換成 rev_box，下方設定、預覽、手繪、紀錄不變
+        self.find_box = tk.Frame(sec_input, bg=C_CARD)
+        self.find_box.pack(fill=tk.X)
+        self.rev_box = tk.Frame(sec_input, bg=C_CARD)
 
         # 查詢方式（分頁）：CNS 代碼／注音／拼音／部首筆畫／部件／倉頡／筆順／Unicode／複合
         self.query_mode = "cns"
@@ -1075,8 +1114,8 @@ class CNSRareCharApp:
         font_part = (self.font_plus_family, 14)      # 部件輸入框：可顯示私用區部件字形
         font_stroke = (self.font_kai_family, 14)     # 筆順輸入框：可顯示 ㇐㇑㇒㇔㇕
 
-        self._label(sec_input, "查詢方式", size=10, weight="bold").pack(anchor="w")
-        tabs = tk.Frame(sec_input, bg=C_HOVER, padx=self.px(4), pady=self.px(4))
+        self._label(self.find_box, "查詢方式", size=10, weight="bold").pack(anchor="w")
+        tabs = tk.Frame(self.find_box, bg=C_HOVER, padx=self.px(4), pady=self.px(4))
         tabs.pack(anchor="w", pady=(self.px(8), 0))
         self.mode_tabs = {}
         for mode in QUERY_MODES:
@@ -1085,11 +1124,11 @@ class CNSRareCharApp:
             tab.pack(side=tk.LEFT, padx=(0 if not self.mode_tabs else self.px(2), 0))
             tab.bind("<Button-1>", lambda e, v=mode["v"]: self.set_query_mode(v))
             self.mode_tabs[mode["v"]] = tab
-        self.mode_hint_lbl = self._label(sec_input, "", size=9, weight="bold", fg=C_MUTED, anchor="w", justify="left")
+        self.mode_hint_lbl = self._label(self.find_box, "", size=9, weight="bold", fg=C_MUTED, anchor="w", justify="left")
         self.mode_hint_lbl.pack(fill=tk.X, pady=(self.px(8), 0))
         self.mode_hint_lbl.bind("<Configure>", lambda e: self.mode_hint_lbl.config(wraplength=max(200, e.width)))
 
-        self.input_row = tk.Frame(sec_input, bg=C_CARD)
+        self.input_row = tk.Frame(self.find_box, bg=C_CARD)
         self.input_row.pack(fill=tk.X, pady=(self.px(8), 0))
         self.query_box = tk.Frame(self.input_row, bg=C_CARD)
         self.query_box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -1195,7 +1234,7 @@ class CNSRareCharApp:
         self._pack_query_buttons(compact=False)
 
         # 查詢結果：字卡格狀排列，點選即載入
-        self.q_results_wrap = tk.Frame(sec_input, bg=C_CARD)
+        self.q_results_wrap = tk.Frame(self.find_box, bg=C_CARD)
         self.q_results_wrap.pack(fill=tk.X, pady=(self.px(12), 0))
         # 字卡放在可捲動的區塊裡：超過 Q_VISIBLE_ROWS 排時出現捲軸
         self.q_scroll_wrap = tk.Frame(self.q_results_wrap, bg=C_CARD)
@@ -1212,8 +1251,9 @@ class CNSRareCharApp:
         self.q_note_lbl = self._label(self.q_results_wrap, "", size=10, fg=C_MUTED, anchor="w", justify="left")
         self.q_note_lbl.bind("<Configure>", lambda e: self.q_note_lbl.config(wraplength=max(200, e.width)))
 
-        self.input_error_lbl = self._label(sec_input, "", size=9, weight="bold", fg=C_RED, anchor="w")
+        self.input_error_lbl = self._label(self.find_box, "", size=9, weight="bold", fg=C_RED, anchor="w")
         self.set_query_mode("cns", focus=False)
+        self._build_rev_box()
 
         self.settings_row = tk.Frame(sec_input, bg=C_CARD)
         self.settings_row.pack(fill=tk.X, pady=(self.px(14), 0))
@@ -1256,6 +1296,7 @@ class CNSRareCharApp:
         # ------------------------------------------------------------------
         preview_border, preview = self._bordered(main)
         preview_border.pack(fill=tk.X, pady=(self.px(20), 0))
+        self.preview_border = preview_border
         preview_body = tk.Frame(preview, bg=C_CARD, padx=self.px(20), pady=self.px(20))
         preview_body.pack(fill=tk.X)
 
@@ -1307,6 +1348,7 @@ class CNSRareCharApp:
         # ------------------------------------------------------------------
         sec_hand = tk.Frame(main, bg=C_CARD)
         sec_hand.pack(fill=tk.X, pady=(self.px(20), 0))
+        self.sec_hand = sec_hand
         self._label(sec_hand, "手繪造字", size=10, weight="bold").pack(anchor="w")
         self._label(sec_hand, "全字庫查不到時，直接在格子裡寫出這個字", size=9, fg=C_MUTED).pack(anchor="w")
 
@@ -2034,8 +2076,11 @@ class CNSRareCharApp:
             self.root.after(300, self._wait_extras)
             return
         self._pinyin_cache = None
+        self._zy2py_cache = None
         if self.query_mode in ("pinyin", "part", "cangjie", "strokeseq", "compound"):
             self.refresh_query_results()
+        if self.app_mode == "rev":
+            self.refresh_rev()
 
     def _require(self, data, what: str):
         """查詢需要的資料不存在時，丟出給使用者看的說明"""
@@ -2713,6 +2758,517 @@ class CNSRareCharApp:
             self.fetch_character()
         elif self._q_results:
             self._pick_query_result(self._q_results[0]["cns"])
+
+    # --------------------------------------------------------------------------
+    # 反查：貼上字 → 列出 CNS 代碼、注音、拼音、倉頡、部首筆畫、筆順、部件
+    # --------------------------------------------------------------------------
+    def _paint_app_tabs(self):
+        for v, tab in self.app_tabs.items():
+            on = v == self.app_mode
+            tab.config(bg=C_CARD if on else C_HOVER, fg=C_FG if on else C_SUBTLE)
+
+    def set_app_mode(self, mode: str):
+        if mode == self.app_mode:
+            return
+        self.app_mode = mode
+        self._paint_app_tabs()
+        if mode == "rev":
+            self.find_box.pack_forget()
+            self.rev_box.pack(fill=tk.X, before=self.settings_row)
+            self.refresh_rev()
+            self.rev_entry.focus_set()
+        else:
+            self.rev_box.pack_forget()
+            self.find_box.pack(fill=tk.X, before=self.settings_row)
+        self.main_canvas.yview_moveto(0)
+
+    def _build_rev_box(self):
+        box = self.rev_box
+        self.rev_var = tk.StringVar(value="")
+        self.rev_sel = 0                  # 目前選取第幾個字
+        self.rev_code_pick = {}           # 字 → 使用者選的 CNS 代碼（一字多碼時）
+        self.rev_view = "detail"          # detail（逐字）／table（總表）
+        self.rev_py = 0                   # REV_PINYIN 的索引
+        self.rev_note = ""
+        self._rev_note_default = ""
+        self.rev_note_lbl = None
+        self._rev_job = None
+        self._rev_note_job = None
+        self._rev_photos = []
+        self._label(box, "貼上要查的字", size=10, weight="bold").pack(anchor="w")
+        hint = self._label(box, "可一次貼一整個姓名或一段文字，會逐字列出 CNS 代碼、注音、拼音、倉頡、部首筆畫、筆順與部件。"
+                                "標點、英數字與空白會略過。", size=9, weight="bold", fg=C_MUTED, anchor="w", justify="left")
+        hint.pack(fill=tk.X, pady=(self.px(8), 0))
+        hint.bind("<Configure>", lambda e: hint.config(wraplength=max(200, e.width)))
+        row = tk.Frame(box, bg=C_CARD)
+        row.pack(fill=tk.X, pady=(self.px(8), 0))
+        border, self.rev_entry = self._entry(row, self.rev_var, (self.font_kai_family, 16),
+                                             placeholder="例如：林煊堃", on_return=self.refresh_rev, padx=12, pady=5)
+        border.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        FlatButton(row, "從剪貼簿貼上", variant="outline", command=self._rev_paste).pack(
+            side=tk.LEFT, fill=tk.Y, padx=(self.px(8), 0))
+        FlatButton(row, "清除", variant="outline", command=lambda: self.rev_var.set("")).pack(
+            side=tk.LEFT, fill=tk.Y, padx=(self.px(8), 0))
+        self.rev_var.trace_add("write", lambda *a: self._schedule_rev())
+        self.rev_body = tk.Frame(box, bg=C_CARD)
+        self.rev_body.pack(fill=tk.X, pady=(self.px(16), 0))
+
+    def _rev_paste(self):
+        try:
+            text = self.root.clipboard_get()
+        except tk.TclError:
+            self.set_status("剪貼簿裡沒有文字。", is_error=True)
+            return
+        self.rev_var.set(text.strip()[:200])
+        self.rev_entry.icursor(tk.END)
+
+    def _schedule_rev(self):
+        if self._rev_job:
+            self.root.after_cancel(self._rev_job)
+        self.rev_sel = 0
+        self._rev_job = self.root.after(150, self.refresh_rev)
+
+    @staticmethod
+    def _fix_surrogates(text: str) -> str:
+        """Tk 對 BMP 以外的字可能回傳代理對，合併回一個字"""
+        try:
+            return text.encode("utf-16", "surrogatepass").decode("utf-16")
+        except UnicodeError:
+            return text
+
+    def _rev_split(self, text: str):
+        """拆字：只留漢字（含擴充區、全字庫私用區字），重複的只列一次"""
+        chars, seen, skipped, dup = [], set(), 0, 0
+        for ch in self._fix_surrogates(text):
+            cp = ord(ch)
+            han = (0x3400 <= cp <= 0x4DBF or 0x4E00 <= cp <= 0x9FFF or 0xF900 <= cp <= 0xFAFF
+                   or 0x20000 <= cp <= 0x3FFFF or 0x2E80 <= cp <= 0x2FDF
+                   or (cp >= 0xE000 and self.offline.codes_for(ch)))
+            if not han:
+                if not ch.isspace():
+                    skipped += 1
+                continue
+            if ch in seen:
+                dup += 1
+                continue
+            seen.add(ch)
+            chars.append(ch)
+        return chars, skipped, dup
+
+    def _zy2py(self) -> dict:
+        cache = getattr(self, "_zy2py_cache", None)
+        if cache is None:
+            cache = {r[0]: r for r in self.offline.pinyin_rows}
+            if cache:
+                self._zy2py_cache = cache
+        return cache
+
+    def _rev_info(self, ch: str) -> dict:
+        off = self.offline
+        codes = off.codes_for(ch)
+        info = {"ch": ch, "uni": f"U+{ord(ch):04X}", "codes": codes, "found": bool(codes)}
+        if not codes:
+            return info
+        code = self.rev_code_pick.get(ch)
+        if code not in codes:
+            code = codes[0]
+        plane = int(code.split("-")[0])
+        zys = self.zhuyin_for_code(code)
+        rows = self._zy2py()
+        col = REV_PINYIN[self.rev_py][1]
+        cj = off.code2cj.get(code, "")
+        rs = off.code2rs.get(code)
+        info.update({
+            "code": code,
+            "plane_note": {1: "第 1 字面（常用字）", 2: "第 2 字面（次常用字）"}.get(plane, f"第 {plane} 字面"),
+            "readings": [(zy, rows[zy][col] if zy in rows else "") for zy in zys],
+            "cj": cj, "cj_roots": "".join(CJ_LETTERS.get(k, k) for k in cj),
+            "rad": off.rad_names.get(rs[0], "") if rs else "", "stk": rs[1] if rs else None,
+            "seq": off.code2seq.get(code, ""),
+            "comps": [off.comp_info[c][1] for c in off.code2comp.get(code, ()) if c in off.comp_info],
+        })
+        return info
+
+    def _rev_photo(self, img):
+        if img is None:
+            return None
+        photo = ImageTk.PhotoImage(img)
+        self._rev_photos.append(photo)      # 保留參照，避免被回收
+        return photo
+
+    def _rev_glyph(self, parent, info: dict, size: int, bg=C_CARD, fallback_pt=20):
+        """字形：有 CNS 代碼就用全字庫字型畫（介面字型常缺罕用字），否則用系統字型"""
+        photo = self._rev_photo(self.offline.thumb(info["code"], size)) if info.get("found") else None
+        if photo is not None:
+            return tk.Label(parent, image=photo, bg=bg)
+        return tk.Label(parent, text=info["ch"], bg=bg, fg=C_FG, font=(self.font_kai_family, fallback_pt))
+
+    def _rev_set_note(self, text: str):
+        self.rev_note = text
+        lbl = getattr(self, "rev_note_lbl", None)
+        if lbl is not None and lbl.winfo_exists():
+            lbl.config(text=text or self._rev_note_default)
+        if self._rev_note_job:
+            self.root.after_cancel(self._rev_note_job)
+        self._rev_note_job = self.root.after(2000, lambda: self._rev_set_note("") if self.rev_note else None) \
+            if text else None
+
+    def _rev_copy(self, text: str, what: str):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self._rev_set_note(f"已複製{what}")
+        self.set_status(f"已複製{what}：{text[:60]}")
+
+    def refresh_rev(self):
+        if self._rev_job:
+            self.root.after_cancel(self._rev_job)
+            self._rev_job = None
+        for w in self.rev_body.winfo_children():
+            w.destroy()
+        self._rev_photos = []
+        self.rev_note_lbl = None
+        body = self.rev_body
+
+        def message(text, bg=C_SOFT, fg=C_MUTED):
+            b, inner = self._bordered(body, color=C_BORDER, bg=bg)
+            b.pack(fill=tk.X)
+            tk.Label(inner, text=text, bg=bg, fg=fg, font=(FONT_UI, 10), pady=self.px(28),
+                     wraplength=self.px(600), justify="center").pack(fill=tk.X)
+
+        if not self.offline.available:
+            message("反查需要離線字庫（cnsdata）。請把 cnsdata.zip 解壓到程式旁邊後重新開啟。", C_AMBER_SOFT, C_AMBER_TEXT)
+            return
+        if not self.offline._loaded.is_set() or not self.offline.extras_loaded.is_set():
+            message("字庫資料載入中，請稍候…")
+            self.root.after(300, lambda: self.app_mode == "rev" and self.refresh_rev())
+            return
+        chars, skipped, dup = self._rev_split(self.rev_var.get())
+        over = max(0, len(chars) - REV_MAX_CHARS)
+        chars = chars[:REV_MAX_CHARS]
+        if not chars:
+            message("貼上字之後，這裡會逐字列出查到的資料。")
+            if skipped:
+                self.set_status(f"已略過 {skipped} 個標點／英數字，沒有可反查的字。")
+            return
+        infos = [self._rev_info(ch) for ch in chars]
+        self.rev_sel = min(self.rev_sel, len(infos) - 1)
+        found = sum(1 for i in infos if i["found"])
+        status = f"反查 {len(infos)} 字：查到 {found} 字"
+        if len(infos) > found:
+            status += f"，{len(infos) - found} 字全字庫沒有"
+        self.set_status(status)
+
+        # 字卡列 + 逐字／總表
+        top = tk.Frame(body, bg=C_CARD)
+        top.pack(fill=tk.X)
+        tabs = tk.Frame(top, bg=C_HOVER, padx=self.px(4), pady=self.px(4))
+        tabs.pack(side=tk.RIGHT, anchor="n")
+        for v, text in (("detail", "逐字"), ("table", "總表")):
+            on = v == self.rev_view
+            t = tk.Label(tabs, text=text, font=(FONT_UI, 9, "bold"), cursor="hand2", padx=self.px(10), pady=self.px(2),
+                         bg=C_CARD if on else C_HOVER, fg=C_FG if on else C_SUBTLE)
+            t.pack(side=tk.LEFT, padx=(self.px(2) if v == "table" else 0, 0))
+            t.bind("<Button-1>", lambda e, m=v: self._rev_set_view(m))
+        chips = tk.Frame(top, bg=C_CARD)
+        chips.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, self.px(12)))
+        per_row = 10
+        for i, info in enumerate(infos):
+            self._rev_chip(chips, i, info).grid(row=i // per_row, column=i % per_row,
+                                                padx=(0, self.px(8)), pady=(self.px(6), self.px(2)), sticky="nw")
+        notes = []
+        if skipped:
+            notes.append(f"已略過 {skipped} 個標點／英數字")
+        if dup:
+            notes.append(f"重複的 {dup} 個字只列一次")
+        if over:
+            notes.append(f"一次最多列 {REV_MAX_CHARS} 字，後面 {over} 字未列出")
+        if notes:
+            self._label(body, "；".join(notes), size=9, fg=C_MUTED, anchor="w").pack(fill=tk.X, pady=(self.px(6), 0))
+
+        if self.rev_view == "table":
+            self._rev_table(body, infos)
+        elif infos[self.rev_sel]["found"]:
+            self._rev_detail(body, infos[self.rev_sel])
+        else:
+            self._rev_missing(body, infos[self.rev_sel])
+
+    def _rev_set_view(self, view: str):
+        self.rev_view = view
+        self.refresh_rev()
+
+    def _rev_pick(self, i: int):
+        self.rev_sel = i
+        self.rev_view = "detail"
+        self.refresh_rev()
+
+    def _rev_chip(self, parent, i: int, info: dict):
+        on = i == self.rev_sel
+        holder = tk.Frame(parent, bg=C_CARD)
+        border = tk.Frame(holder, bg=C_FG if on else C_BORDER, padx=2 if on else 1, pady=2 if on else 1)
+        border.pack(padx=(0, self.px(6)), pady=(self.px(6), 0))
+        bg = C_CARD if on else C_SOFT
+        card = tk.Frame(border, bg=bg, width=self.px(54) - (2 if on else 0), height=self.px(62) - (2 if on else 0))
+        card.pack()
+        card.pack_propagate(False)
+        glyph = self._rev_glyph(card, info, self.px(30), bg=bg, fallback_pt=18)
+        glyph.pack(pady=(self.px(6), 0))
+        sub = tk.Label(card, text=info["code"] if info["found"] else "查無", bg=bg,
+                       fg=C_SUBTLE if info["found"] else C_AMBER, font=(FONT_MONO, 7, "bold"))
+        sub.pack()
+        widgets = [holder, border, card, glyph, sub]
+        badge = None
+        if not info["found"]:
+            badge = tk.Label(holder, text="!", bg=C_AMBER, fg="#FFFFFF", font=(FONT_UI, 8, "bold"), padx=self.px(4))
+        elif len(info["readings"]) > 1:
+            badge = tk.Label(holder, text="多音", bg=C_BLUE, fg="#FFFFFF", font=(FONT_UI, 7, "bold"), padx=self.px(3))
+        if badge is not None:
+            badge.place(relx=1.0, x=0, y=0, anchor="ne")
+            widgets.append(badge)
+        for w in widgets:
+            w.config(cursor="hand2")
+            w.bind("<Button-1>", lambda e, k=i: self._rev_pick(k))
+        return holder
+
+    def _rev_field(self, grid, row: int, title: str, copy_text: str = None, what: str = ""):
+        lbl = tk.Label(grid, text=title, bg=C_CARD, fg=C_SUBTLE, font=(FONT_UI, 9, "bold"), anchor="w")
+        lbl.grid(row=row, column=0, sticky="nw", pady=(self.px(4), 0))
+        cell = tk.Frame(grid, bg=C_CARD)
+        cell.grid(row=row, column=1, sticky="nw", padx=(self.px(12), 0), pady=(0, self.px(12)))
+        if copy_text:
+            btn = FlatButton(grid, "複製", variant="ghost", small=True, padx=8, pady=2,
+                             command=lambda: self._rev_copy(copy_text, what))
+            btn.grid(row=row, column=2, sticky="ne")
+        return cell
+
+    def _rev_detail(self, body, info: dict):
+        outer, card = self._bordered(body)
+        outer.pack(fill=tk.X, pady=(self.px(12), 0))
+        content = tk.Frame(card, bg=C_CARD, padx=self.px(20), pady=self.px(20))
+        content.pack(fill=tk.X)
+
+        # 左：大字形
+        left = tk.Frame(content, bg=C_CARD)
+        left.pack(side=tk.LEFT, anchor="n")
+        gb, gbox = self._bordered(left)
+        gb.pack()
+        size = self.px(136)
+        holder = tk.Frame(gbox, bg=C_CARD, width=size + self.px(12), height=size + self.px(12))
+        holder.pack()
+        holder.pack_propagate(False)
+        self._rev_glyph(holder, info, size, fallback_pt=72).place(relx=0.5, rely=0.5, anchor="center")
+        tk.Label(left, text=info["uni"], bg=C_CARD, fg=C_MUTED, font=(FONT_MONO, 9)).pack(pady=(self.px(6), 0))
+
+        # 右：資料欄位
+        grid = tk.Frame(content, bg=C_CARD)
+        grid.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(self.px(24), 0))
+        grid.columnconfigure(1, weight=1)
+        r = 0
+        cell = self._rev_field(grid, r, "CNS 代碼", info["code"], "CNS 代碼")
+        tk.Label(cell, text=info["code"], bg=C_CARD, fg=C_FG, font=(FONT_MONO, 18, "bold")).pack(side=tk.LEFT)
+        tk.Label(cell, text=info["plane_note"], bg=C_CARD, fg=C_SUBTLE, font=(FONT_UI, 9)).pack(
+            side=tk.LEFT, padx=(self.px(10), 0), anchor="s", pady=(0, self.px(4)))
+        if len(info["codes"]) > 1:              # 一字多碼：點其他代碼切換
+            for other in info["codes"]:
+                if other == info["code"]:
+                    continue
+                o = tk.Label(cell, text=other, bg=C_CARD, fg=C_BLUE, font=(FONT_MONO, 9, "underline"), cursor="hand2")
+                o.pack(side=tk.LEFT, padx=(self.px(8), 0), anchor="s", pady=(0, self.px(4)))
+                o.bind("<Button-1>", lambda e, c=other: (self.rev_code_pick.__setitem__(info["ch"], c), self.refresh_rev()))
+
+        r += 1
+        zys = [zy for zy, _ in info["readings"]]
+        cell = self._rev_field(grid, r, "注音", "／".join(zys) if zys else None, "注音")
+        if info["readings"]:
+            wrap = tk.Frame(cell, bg=C_CARD)
+            wrap.pack(anchor="w")
+            multi = len(info["readings"]) > 1
+            for k, (zy, py) in enumerate(info["readings"]):
+                main_reading = multi and k == 0
+                b, inner = self._bordered(wrap, color=C_BLUE if main_reading else C_BORDER,
+                                          bg=C_BLUE_SOFT if main_reading else C_CARD)
+                b.pack(side=tk.LEFT, padx=(0, self.px(6)))
+                ibg = C_BLUE_SOFT if main_reading else C_CARD
+                tk.Label(inner, text=zy, bg=ibg, fg=C_FG, font=(FONT_UI, 12, "bold"), padx=self.px(8)).pack(anchor="w")
+                tk.Label(inner, text=py or "—", bg=ibg, fg=C_SUBTLE, font=(FONT_UI, 9), padx=self.px(8)).pack(
+                    anchor="w", pady=(0, self.px(3)))
+            if multi:
+                tk.Label(cell, text="多音字：外框加深的是人名常用讀音", bg=C_CARD, fg=C_BLUE,
+                         font=(FONT_UI, 9)).pack(anchor="w", pady=(self.px(4), 0))
+        else:
+            tk.Label(cell, text="全字庫沒有這個字的注音資料", bg=C_CARD, fg=C_SUBTLE, font=(FONT_UI, 10)).pack(anchor="w")
+
+        r += 1
+        cell = self._rev_field(grid, r, "拼音方式")
+        for k, (name, _) in enumerate(REV_PINYIN):
+            on = k == self.rev_py
+            pill = tk.Label(cell, text=name, cursor="hand2", font=(FONT_UI, 9, "bold"), padx=self.px(8), pady=self.px(1),
+                            bg=C_FG if on else C_HOVER, fg="#FFFFFF" if on else C_SUBTLE)
+            pill.pack(side=tk.LEFT, padx=(0, self.px(4)))
+            pill.bind("<Button-1>", lambda e, i=k: (setattr(self, "rev_py", i), self.refresh_rev()))
+
+        r += 1
+        cj = info["cj"]
+        cell = self._rev_field(grid, r, "倉頡", cj or None, "倉頡碼")
+        if cj:
+            tk.Label(cell, text=cj, bg=C_CARD, fg=C_FG, font=(FONT_MONO, 14, "bold")).pack(side=tk.LEFT)
+            keys = tk.Frame(cell, bg=C_CARD)
+            keys.pack(side=tk.LEFT, padx=(self.px(12), 0))
+            for k in cj:
+                b, inner = self._bordered(keys, color=C_INPUT, bg=C_SOFT)
+                b.pack(side=tk.LEFT, padx=(0, self.px(4)))
+                tk.Label(inner, text=k, bg=C_SOFT, fg=C_SUBTLE, font=(FONT_MONO, 7, "bold"), padx=self.px(8)).pack()
+                tk.Label(inner, text=CJ_LETTERS.get(k, k), bg=C_SOFT, fg=C_FG,
+                         font=(self.font_kai_family, 12)).pack(pady=(0, self.px(2)))
+        else:
+            tk.Label(cell, text="全字庫沒有這個字的倉頡碼", bg=C_CARD, fg=C_SUBTLE, font=(FONT_UI, 10)).pack(anchor="w")
+
+        r += 1
+        cell = self._rev_field(grid, r, "部首／筆畫")
+        text = f"{info['rad']} 部，總筆畫 {info['stk']} 畫" if info["stk"] else "全字庫沒有這個字的部首資料"
+        tk.Label(cell, text=text, bg=C_CARD, fg=C_FG, font=(FONT_UI, 11)).pack(anchor="w")
+
+        r += 1
+        seq = info["seq"]
+        cell = self._rev_field(grid, r, "筆順", seq or None, "筆順")
+        if seq:
+            glyphs = tk.Label(cell, text="".join(STROKE_GLYPHS.get(d, d) for d in seq), bg=C_CARD, fg=C_FG,
+                              font=(self.font_kai_family, 14), anchor="w", justify="left")
+            glyphs.pack(anchor="w", fill=tk.X)
+            digits = tk.Label(cell, text=f"{seq}（{len(seq)} 筆；1 橫 2 豎 3 撇 4 點 5 折）", bg=C_CARD, fg=C_SUBTLE,
+                              font=(FONT_MONO, 9), anchor="w", justify="left")
+            digits.pack(anchor="w", fill=tk.X)
+            for w in (glyphs, digits):
+                w.bind("<Configure>", lambda e, w=w: w.config(wraplength=max(120, e.width)))
+        else:
+            tk.Label(cell, text="全字庫沒有這個字的筆順資料", bg=C_CARD, fg=C_SUBTLE, font=(FONT_UI, 10)).pack(anchor="w")
+
+        r += 1
+        cell = self._rev_field(grid, r, "部件")
+        if info["comps"]:
+            wrap = tk.Frame(cell, bg=C_CARD)
+            wrap.pack(anchor="w")
+            for cp in info["comps"]:
+                b, inner = self._bordered(wrap)
+                b.pack(side=tk.LEFT, padx=(0, self.px(4)))
+                photo = self._rev_photo(self.offline.thumb_cp(cp, self.px(24)))
+                if photo is not None:
+                    tk.Label(inner, image=photo, bg=C_CARD, padx=self.px(3), pady=self.px(3)).pack()
+                else:
+                    tk.Label(inner, text=chr(cp), bg=C_CARD, fg=C_FG, font=(self.font_plus_family, 14),
+                             padx=self.px(3)).pack()
+            tk.Label(wrap, text="依書寫順序", bg=C_CARD, fg=C_SUBTLE, font=(FONT_UI, 9)).pack(
+                side=tk.LEFT, padx=(self.px(6), 0))
+        else:
+            tk.Label(cell, text="全字庫沒有這個字的部件資料", bg=C_CARD, fg=C_SUBTLE, font=(FONT_UI, 10)).pack(anchor="w")
+
+        # 動作列
+        tk.Frame(card, bg=C_BORDER, height=1).pack(fill=tk.X)
+        bar = tk.Frame(card, bg=C_SOFT, padx=self.px(20), pady=self.px(10))
+        bar.pack(fill=tk.X)
+        self._rev_note_default = "點欄位右側的「複製」可單獨複製"
+        self.rev_note_lbl = tk.Label(bar, text=self.rev_note or self._rev_note_default, bg=C_SOFT, fg=C_SUBTLE,
+                                     font=(FONT_UI, 9))
+        self.rev_note_lbl.pack(side=tk.LEFT)
+        py_text = "／".join(py for _, py in info["readings"] if py)
+        summary = "　".join(x for x in (
+            info["ch"], info["code"], info["uni"], "／".join(zys), py_text,
+            f"倉頡 {cj}（{info['cj_roots']}）" if cj else "",
+            f"{info['rad']}部 {info['stk']} 畫" if info["stk"] else "") if x)
+        FlatButton(bar, "載入預覽，複製到 Word →", small=True,
+                   command=lambda: self._rev_load(info["code"])).pack(side=tk.RIGHT)
+        FlatButton(bar, "複製這個字的資料", variant="outline", small=True,
+                   command=lambda: self._rev_copy(summary, "這個字的資料")).pack(side=tk.RIGHT, padx=(0, self.px(8)))
+
+    def _rev_missing(self, body, info: dict):
+        outer, card = self._bordered(body, color=C_AMBER_BORDER, bg=C_AMBER_SOFT)
+        outer.pack(fill=tk.X, pady=(self.px(12), 0))
+        content = tk.Frame(card, bg=C_AMBER_SOFT, padx=self.px(20), pady=self.px(20))
+        content.pack(fill=tk.X)
+        gb, gbox = self._bordered(content, color="#D97706")
+        gb.pack(side=tk.LEFT, anchor="n")
+        tk.Label(gbox, text=info["ch"], bg=C_CARD, fg=C_FG, font=(FONT_UI, 40), width=2).pack(
+            padx=self.px(8), pady=self.px(8))
+        right = tk.Frame(content, bg=C_AMBER_SOFT)
+        right.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(self.px(20), 0))
+        tk.Label(right, text="全字庫沒有這個字", bg=C_AMBER_SOFT, fg=C_AMBER_TEXT,
+                 font=(FONT_UI, 11, "bold")).pack(anchor="w")
+        tk.Label(right, text=info["uni"], bg=C_AMBER_SOFT, fg="#78350F", font=(FONT_MONO, 9)).pack(anchor="w")
+        msg = tk.Label(right, text="這個字有 Unicode 碼位，但不在 CNS 11643 全字庫裡，所以查不到注音、倉頡等資料。"
+                                   "需要列印時可改用「手繪造字」。",
+                       bg=C_AMBER_SOFT, fg="#78350F", font=(FONT_UI, 10), anchor="w", justify="left")
+        msg.pack(anchor="w", fill=tk.X, pady=(self.px(4), 0))
+        msg.bind("<Configure>", lambda e: msg.config(wraplength=max(200, e.width)))
+        btns = tk.Frame(right, bg=C_AMBER_SOFT)
+        btns.pack(anchor="w", pady=(self.px(10), 0))
+        FlatButton(btns, "改用手繪造字", variant="outline", small=True,
+                   command=lambda: self._scroll_to(self.sec_hand)).pack(side=tk.LEFT)
+        FlatButton(btns, "到官網查詢 ↗", variant="outline", small=True,
+                   command=lambda: webbrowser.open("https://www.cns11643.gov.tw/search.jsp?ID=12")).pack(
+            side=tk.LEFT, padx=(self.px(8), 0))
+
+    def _rev_table(self, body, infos: list):
+        outer, card = self._bordered(body)
+        outer.pack(fill=tk.X, pady=(self.px(12), 0))
+        py_name = REV_PINYIN[self.rev_py][0]
+        cols = ("code", "zhuyin", "pinyin", "cangjie", "rs")
+        heads = ("CNS 代碼", "注音", f"{py_name}拼音", "倉頡", "部首／筆畫")
+        widths = (90, 150, 140, 150, 110)
+        tree = ttk.Treeview(card, columns=cols, show="tree headings", selectmode="browse",
+                            style="Rev.Treeview", height=min(len(infos), 12))
+        tree.heading("#0", text="字")
+        tree.column("#0", width=self.px(56), minwidth=self.px(50), stretch=False, anchor="center")
+        for c, h, w in zip(cols, heads, widths):
+            tree.heading(c, text=h, anchor="w")
+            tree.column(c, width=self.px(w), minwidth=self.px(60), stretch=True, anchor="w")
+        lines = ["\t".join(("字", "CNS 代碼", "Unicode", "注音", f"{py_name}拼音", "倉頡", "倉頡字根", "部首", "總筆畫"))]
+        for i, info in enumerate(infos):
+            photo = self._rev_photo(self.offline.thumb(info["code"], self.px(26))) if info["found"] else None
+            if info["found"]:
+                zy = "／".join(z for z, _ in info["readings"]) or "—"
+                py = "／".join(p for _, p in info["readings"] if p) or "—"
+                cj = f"{info['cj']}  {info['cj_roots']}" if info["cj"] else "—"
+                rs = f"{info['rad']}部 {info['stk']} 畫" if info["stk"] else "—"
+                values = (info["code"], zy, py, cj, rs)
+                lines.append("\t".join((info["ch"], info["code"], info["uni"], zy, py, info["cj"], info["cj_roots"],
+                                        info["rad"], str(info["stk"] or ""))))
+            else:
+                values = ("全字庫沒有", "—", "—", "—", "—")
+                lines.append("\t".join((info["ch"], "全字庫沒有", info["uni"], "", "", "", "", "", "")))
+            kw = {"image": photo} if photo is not None else {"text": info["ch"]}
+            tree.insert("", tk.END, iid=str(i), values=values, tags=("miss",) if not info["found"] else (), **kw)
+        tree.tag_configure("miss", foreground=C_AMBER)
+        tree.pack(fill=tk.X)
+        tree.bind("<<TreeviewSelect>>",
+                  lambda e: tree.selection() and self.root.after_idle(self._rev_pick, int(tree.selection()[0])))
+        tk.Frame(card, bg=C_BORDER, height=1).pack(fill=tk.X)
+        bar = tk.Frame(card, bg=C_SOFT, padx=self.px(16), pady=self.px(10))
+        bar.pack(fill=tk.X)
+        found = sum(1 for i in infos if i["found"])
+        self._rev_note_default = f"共 {len(infos)} 字，查到 {found} 字；點一列看詳細"
+        self.rev_note_lbl = tk.Label(bar, text=self.rev_note or self._rev_note_default, bg=C_SOFT, fg=C_SUBTLE,
+                                     font=(FONT_UI, 9))
+        self.rev_note_lbl.pack(side=tk.LEFT)
+        table_text = "\n".join(lines)
+        FlatButton(bar, "複製表格（可貼到 Excel）", variant="outline", small=True,
+                   command=lambda: self._rev_copy(table_text, f" {len(infos)} 列表格")).pack(side=tk.RIGHT)
+
+    def _rev_load(self, code: str):
+        """載入預覽：下方預覽區與找字共用，載入後捲到預覽區，照常複製"""
+        if self.is_fetching:
+            self.set_status("字形下載中，請稍候再試。", is_loading=True)
+            return
+        self.code_var.set(code)
+        self.fetch_character()
+        self.root.after(50, lambda: self._scroll_to(self.preview_border))
+
+    def _scroll_to(self, widget):
+        """主畫面捲到指定區塊"""
+        self.root.update_idletasks()
+        total = self.main_canvas.bbox("all")
+        if not total or not self.main_vsb.winfo_ismapped():
+            return
+        y = widget.winfo_rooty() - self.main_canvas.winfo_rooty() + self.main_canvas.canvasy(0)
+        self.main_canvas.yview_moveto(max(0.0, (y - self.px(12)) / max(1, total[3])))
 
     def _update_meta(self):
         """預覽區右欄的「標楷體・20 pt」"""
