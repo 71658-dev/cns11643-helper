@@ -52,7 +52,7 @@ Windows 桌面程式，查詢全部在本機離線完成，不需要網路。
 
 ## 給同仁：安裝與使用
 
-會收到兩個壓縮檔（`版本` 例如 `v1.0.0`）：
+會收到兩個壓縮檔（`版本` 例如 `v1.1.0`）：
 
 | 檔案 | 大小 | 內容 |
 |---|---|---|
@@ -62,7 +62,7 @@ Windows 桌面程式，查詢全部在本機離線完成，不需要網路。
 ### 安裝步驟
 1. **核對檔案**：確認收到的檔案沒有被換掉。在命令提示字元執行：
    ```
-   certutil -hashfile cns11643-helper-v1.0.0-app.zip SHA256
+   certutil -hashfile cns11643-helper-v1.1.0-app.zip SHA256
    ```
    把算出來的結果跟承辦人另外公告的核對碼（或 Release 附的 `SHA256SUMS.txt`）比對，一致才使用。
 2. **解除封鎖**：在 zip 上按右鍵 →「內容」→ 勾選最下面的「**解除封鎖**」→「確定」，兩個 zip 都要做。
@@ -70,8 +70,11 @@ Windows 桌面程式，查詢全部在本機離線完成，不需要網路。
 4. **執行**：打開解壓出來的 `全字庫小幫手` 資料夾，執行 `全字庫小幫手.exe`。
 
 - **放置位置**：請放在自己的資料夾，例如桌面或文件。不要放在大家都能修改的共用資料夾裡直接執行。
-- 沒裝字庫也能用，但字形要從官網下載，注音、部首、部件等查詢也不能用。
+- 沒裝字庫也能用，但字形要從官網下載，注音、部首、部件等查詢和反查也不能用。
 - 系統需求：Windows 10／11。手繪辨識需要 Windows 內建的「中文（繁體，台灣）」手寫功能。
+
+### 從舊版更新
+照上面的步驟核對、解除封鎖，再把兩個新的 zip 解壓到**原本的位置**，覆蓋舊檔即可。快取（`cache/`）和使用紀錄（`history.json`）不在 zip 裡，會保留下來。程式和字庫要用**同一個版本**的兩個 zip，只換其中一個，離線字庫會被停用。
 
 ### 常見問題
 
@@ -108,17 +111,26 @@ python tools/build_cnsdata.py
 會下載官網的 `Fonts_Kai.zip`、`MapingTables.zip`、`Properties.zip`，產生字型、對照表和查詢資料，同時更新 `cnsdata_manifest.py`。
 
 ### 打包
+在檔案總管點兩下 `build.bat`，或在命令提示字元執行：
 
 ```
-pyinstaller --noconfirm 全字庫小幫手.spec
+build.bat
 ```
+
+`build.bat` 會呼叫 `tools/build_win.py`，依序：
+1. 把舊的 `dist/全字庫小幫手/` 改名成 `全字庫小幫手_backup_日期時間` 保留（PyInstaller 會清掉輸出資料夾，裡面的快取和使用紀錄也會一起不見）。
+2. 執行 `pyinstaller --noconfirm 全字庫小幫手.spec`。
+3. 把 `cnsdata/` 複製到 `dist/全字庫小幫手/`。
+
+過程記錄在 `build.log`，最後一行是 `BUILD OK` 就成功了。也可以只執行 `pyinstaller --noconfirm 全字庫小幫手.spec`，再自己複製 `cnsdata/`。
 
 打包時會自動在 exe 旁邊放上 `LICENSE.txt`（GPL-3.0 全文）和 `THIRD-PARTY-NOTICES.txt`（第三方元件授權全文），由 `tools/collect_licenses.py` 產生，**散布時一定要附上**。
 
 打包完成後：
-1. 把 `cnsdata/` 複製到 `dist/全字庫小幫手/` 裡。
+1. 確認 `dist/全字庫小幫手/` 裡有 `cnsdata/`（用 `build.bat` 會自動複製），並先執行一次 exe 確認正常。
 2. 分別壓縮程式（exe、`_internal`、`LICENSE.txt`、`THIRD-PARTY-NOTICES.txt`）與 `cnsdata`，命名為 `cns11643-helper-版本-app.zip` 和 `cns11643-helper-版本-cnsdata.zip`。GitHub Release 的附件檔名不能用中文。
-3. 用 `certutil -hashfile` 算出兩個 zip 的 SHA-256，再透過公文或內部網站等**另一個管道**公告。
+3. 用 `certutil -hashfile` 算出兩個 zip 的 SHA-256，寫進 `SHA256SUMS.txt`，再透過公文或內部網站等**另一個管道**公告。
+4. 升版時記得改 `全字庫小幫手.py` 的 `APP_VERSION`，並在下方「更新紀錄」補上這一版。
 
 > ⚠️ **字庫核對**：`cnsdata_manifest.py` 記錄每個字庫檔的 SHA-256，會打包進 exe。程式每次啟動都會比對，字庫被修改或版本不符，就停用離線字庫，改用線上模式。
 > 所以**更新字庫後一定要重新打包程式**，兩個 zip 也要一起發。只想依現有的 `cnsdata` 重算核對碼：
@@ -131,15 +143,26 @@ pyinstaller --noconfirm 全字庫小幫手.spec
 ```
 全字庫小幫手.py         主程式（Tkinter）
 全字庫小幫手.spec       PyInstaller 打包設定
+build.bat               一鍵打包（呼叫 tools/build_win.py）
 cnsdata_manifest.py     字庫核對碼（自動產生，請勿手動修改）
 LICENSE                 本專案授權（GPL-3.0 全文）
 tools/build_cnsdata.py  從官網產生 cnsdata/
 tools/collect_licenses.py  產生第三方元件授權聲明（打包時自動執行）
+tools/build_win.py      打包流程：備份舊 dist、PyInstaller、複製 cnsdata
 cnsdata/                離線字庫（不放進 git）
 ```
 
 ### 資料存放
 程式資料夾可以寫入時，快取（`cache/`）和使用紀錄（`history.json`）放在程式旁邊。不能寫入時（例如裝在 Program Files），改放在 `%LOCALAPPDATA%\全字庫小幫手\`。
+
+## 更新紀錄
+
+### v1.1.0（2026-12-01）
+- 新增**反查**：貼上字或整個姓名，逐字列出 CNS 代碼、注音、拼音、倉頡碼與字根、部首筆畫、筆順、部件；可切換「逐字」與「總表」，總表可整張貼到 Excel。
+- 新增 `build.bat` 一鍵打包。
+
+### v1.0.0
+- 第一個正式版：九種查詢方式、複製到 Word、手繪造字、使用紀錄、離線字庫。
 
 ## 安全
 - 只連全字庫官網，只走 HTTPS（TLS 1.2 以上），完整驗證憑證，不跟隨轉址，並限制下載大小。
